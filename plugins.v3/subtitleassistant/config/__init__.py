@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from ..schemas.attribution import PackageAttributionStrategy
-from ..schemas.config import PluginConfig
+from ..schemas.config import PluginConfig, normalize_category_whitelist
 from ..schemas.source import SubtitleSource
 from ..schemas.target import PathMapping
 
@@ -101,6 +101,7 @@ def load_config(raw: Mapping[str, object] | None, allowed_formats: Sequence[str]
         format_priority=_normalize_format_priority(allowed_formats, values.get("format_priority")),
         path_mappings=tuple(mappings),
         package_attribution_strategy=strategy,
+        auto_category_whitelist=normalize_category_whitelist(values.get("auto_category_whitelist")),
     )
 
 
@@ -119,6 +120,7 @@ def public_config(config: PluginConfig, **kwargs: object) -> dict[str, object]:
         "format_priority": list(config.format_priority),
         "path_mappings": [mapping.as_dict() for mapping in config.path_mappings],
         "package_attribution_strategy": config.package_attribution_strategy.value,
+        "auto_category_whitelist": list(config.auto_category_whitelist),
         **kwargs,
     }
 

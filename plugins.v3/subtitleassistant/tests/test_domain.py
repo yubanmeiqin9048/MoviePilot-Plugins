@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from app.plugins.subtitleassistant.config import load_config, public_config
-from app.plugins.subtitleassistant.schemas.config import PluginConfig
+from app.plugins.subtitleassistant.schemas.config import PluginConfig, is_library_category_allowed
 from app.plugins.subtitleassistant.candidate import (
     candidate_is_allowed,
     has_simplified_chinese,
@@ -192,6 +192,41 @@ def test_plugin_config_round_trips_path_mappings_and_attribution_strategy() -> N
         {"source_prefix": "/history/media", "target_prefix": "/current/media"}
     ]
     assert config.saved_payload()["package_attribution_strategy"] == "host_recognition"
+
+
+def test_plugin_config_round_trips_auto_category_whitelist() -> None:
+    """自动分类白名单去空白去重后完整保存并公开投影。"""
+
+    default_config = load_config({}, [".srt"])
+    assert default_config.auto_category_whitelist == []
+
+    config = load_config(
+        {"auto_category_whitelist": [" 动画电影 ", "动画电影", "", "国产剧", 123, "未分类"]},
+        [".srt"],
+    )
+
+    assert config.auto_category_whitelist == ["动画电影", "国产剧", "未分类"]
+    assert config.saved_payload()["auto_category_whitelist"] == ["动画电影", "国产剧", "未分类"]
+    assert public_config(config)["auto_category_whitelist"] == ["动画电影", "国产剧", "未分类"]
+    restored = load_config(config.saved_payload(), [".srt"])
+    assert restored.auto_category_whitelist == config.auto_category_whitelist
+
+    invalid = load_config({"auto_category_whitelist": "动画电影"}, [".srt"])
+    assert invalid.auto_category_whitelist == []
+
+
+def test_library_category_whitelist_treats_uncategorized_as_selectable_category() -> None:
+    """空白名单不限制，非空白名单按路径匹配并把空分类归入未分类。"""
+
+    assert is_library_category_allowed("国产剧", []) is True
+    assert is_library_category_allowed("国产剧", ["动画电影"]) is False
+    assert is_library_category_allowed("动画电影", ["动画电影"]) is True
+    assert is_library_category_allowed("动画/剧场版", ["动画/剧场版"]) is True
+    assert is_library_category_allowed("动画", ["动画/剧场版"]) is False
+    assert is_library_category_allowed("", ["未分类"]) is True
+    assert is_library_category_allowed("未分类", ["未分类"]) is True
+    assert is_library_category_allowed("", ["动画电影"]) is False
+    assert is_library_category_allowed("", []) is True
 
 
 def test_legacy_ai_takeover_config_key_is_tolerated_and_dropped() -> None:

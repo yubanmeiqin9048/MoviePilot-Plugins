@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.schemas.category import ClassificationResult, ClassificationSelection
+
 from app.plugins.subtitleassistant.schemas.attribution import CandidateMatchContext
 from app.plugins.subtitleassistant.schemas.target import MediaType, SearchTarget, SubtitleTarget
 from app.plugins.subtitleassistant.target import (
@@ -149,6 +151,50 @@ def test_build_media_context_projects_event_payload() -> None:
     assert context.target_path == Path(target.path)
     assert context.target_file_name == target.name
     assert context.target_extension == "mkv"
+
+
+def test_build_media_context_projects_effective_and_legacy_library_category() -> None:
+    """事件投影优先读取生效分类路径，回退库分类快照且不读描述性分类。"""
+
+    target = SimpleNamespace(
+        path="/media/Movie.mkv",
+        name="Movie.mkv",
+        storage="local",
+        type="file",
+        extension="mkv",
+    )
+    effective = SimpleNamespace(
+        title="电影",
+        type=SimpleNamespace(name="MOVIE", value="movie"),
+        library_category="旧目录",
+        category="旧目录",
+        classification=ClassificationResult(
+            effective=ClassificationSelection(
+                category_id="movie.theater",
+                category_path=["动画", "剧场版"],
+            ),
+        ),
+    )
+    legacy = SimpleNamespace(title="剧集", type=SimpleNamespace(name="TV", value="tv"), library_category="国产剧")
+    legacy_category = SimpleNamespace(
+        title="剧集",
+        library_category="",
+        category="欧美剧",
+        metadata_category="剧情",
+    )
+    metadata_only = SimpleNamespace(title="电影", metadata_category="动画", category="", library_category="")
+
+    effective_context = build_media_context(target, None, effective)
+    legacy_context = build_media_context(target, None, legacy)
+    legacy_category_context = build_media_context(target, None, legacy_category)
+    metadata_context = build_media_context(target, None, metadata_only)
+    empty_context = build_media_context(target, None, None)
+
+    assert effective_context is not None and effective_context.library_category == "动画/剧场版"
+    assert legacy_context is not None and legacy_context.library_category == "国产剧"
+    assert legacy_category_context is not None and legacy_category_context.library_category == "欧美剧"
+    assert metadata_context is not None and metadata_context.library_category == ""
+    assert empty_context is not None and empty_context.library_category == ""
 
 
 def test_build_media_context_returns_none_without_target_path() -> None:

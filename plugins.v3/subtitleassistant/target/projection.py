@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.application.classification.reference import effective_classification_snapshot
 from app.chain.media import MediaChain
 from app.schemas.types import MediaSource
 from app.schemas.types import MediaType as HostMediaType
@@ -193,6 +194,7 @@ def build_media_context(target: Any, meta: Any, mediainfo: Any) -> SubtitleTarge
         target_type=str(getattr(target, "type", None) or "file"),
         target_extension=str(getattr(target, "extension", None) or Path(path_value).suffix).lstrip("."),
         target_container=getattr(target, "container", None),
+        library_category=effective_classification_snapshot(mediainfo).path or "",
     )
 
 

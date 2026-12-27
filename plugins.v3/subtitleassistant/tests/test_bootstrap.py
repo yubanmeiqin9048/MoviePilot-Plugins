@@ -16,7 +16,12 @@ import app.testing.network
 from app.plugins import subtitleassistant
 from app.plugins.subtitleassistant.schemas import target as target_schema
 
-HOST_ROOT = Path("/home/zhang/Documents/MoviePilot")
+_CONFIGURED_HOST_ROOT = os.environ.get("MOVIEPILOT_ROOT")
+HOST_ROOT = (
+    Path(_CONFIGURED_HOST_ROOT).expanduser().resolve()
+    if _CONFIGURED_HOST_ROOT
+    else Path(app.testing.bootstrap.__file__).resolve().parents[2]
+)
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 TEST_ROOT = PLUGIN_ROOT / "tests"
 

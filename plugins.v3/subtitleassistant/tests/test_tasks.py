@@ -783,6 +783,88 @@ async def test_live_transfer_checks_only_saved_subtitle_without_requiring_video(
     assert inventory.consume_calls == []
 
 
+@pytest.mark.parametrize(
+    ("library_category", "whitelist", "allowed"),
+    [
+        ("动画电影", ["动画电影"], True),
+        ("动画/剧场版", ["动画/剧场版"], True),
+        ("国产剧", ["动画电影"], False),
+        ("动画电影", [], True),
+        ("未分类", ["未分类"], True),
+        ("", ["未分类"], True),
+        ("", ["动画电影"], False),
+        ("国产剧", ["动画电影", "未分类"], False),
+    ],
+)
+async def test_automatic_task_respects_category_whitelist_before_inventory_and_search(
+    tmp_path: Path,
+    library_category: str,
+    whitelist: list[str],
+    allowed: bool,
+) -> None:
+    """白名单拦截发生在库存消费与字幕搜索之前，命中分类则继续自动流程。"""
+
+    item = _work_item(tmp_path, f"category-{len(library_category)}-{len(whitelist)}-{int(allowed)}")
+    item.context = item.context.model_copy(update={"library_category": library_category})
+    config = _config()
+    config.auto_category_whitelist = whitelist
+    inventory = _TaskInventory(InventoryConsumeResult(matched=True, record=_inventory_record(item.context)))
+    pool = _TaskCandidatePool({})
+    coordinator = _coordinator(tmp_path, config=config, inventory=inventory, candidate_pool=pool)
+    task = SubtitleTask(
+        media_title=item.context.title,
+        target_file_name=item.context.target_file_name,
+        target_path=item.context.target_path,
+        trigger=TaskTrigger.TRANSFER_EVENT,
+    )
+
+    await coordinator._process(task, item)
+
+    if allowed:
+        assert task.status is TaskStatus.SUCCESS
+        assert task.reason_code == "staged_inventory_consumed"
+        assert len(inventory.consume_calls) == 1
+    else:
+        assert task.status is TaskStatus.SKIPPED
+        assert task.reason_code == "category_not_allowed"
+        assert (library_category or "未分类") in str(task.reason_message)
+        assert inventory.consume_calls == []
+        assert pool.query_calls == []
+
+
+async def test_manual_candidate_download_bypasses_category_whitelist(tmp_path: Path) -> None:
+    """人工选定候选的下载不受自动分类白名单限制。"""
+
+    item = _work_item(tmp_path, "manual-category-bypass")
+    item.context = item.context.model_copy(update={"library_category": "国产剧"})
+    item.manual_handle = _candidate("manual-category-bypass")
+    config = _config()
+    config.auto_category_whitelist = ["动画电影"]
+    coordinator = _coordinator(tmp_path, config=config)
+    manual_task = SubtitleTask(
+        trigger=TaskTrigger.MANUAL_CANDIDATE,
+        media_title=item.context.title,
+        target_file_name=item.context.target_file_name,
+        target_path=item.context.target_path,
+    )
+
+    await coordinator._prepare_target(manual_task, item)
+
+    assert await coordinator._preflight(manual_task, item) is True
+    assert manual_task.reason_code is None
+
+    auto_item = TaskWorkItem(context=item.context)
+    auto_task = SubtitleTask(
+        trigger=TaskTrigger.TRANSFER_EVENT,
+        media_title=item.context.title,
+        target_file_name=item.context.target_file_name,
+        target_path=item.context.target_path,
+    )
+    assert await coordinator._preflight(auto_task, auto_item) is False
+    assert auto_task.status is TaskStatus.SKIPPED
+    assert auto_task.reason_code == "category_not_allowed"
+
+
 @pytest.mark.parametrize("history_target", [False, True])
 async def test_automatic_target_resolves_once_before_inventory(
     tmp_path: Path,

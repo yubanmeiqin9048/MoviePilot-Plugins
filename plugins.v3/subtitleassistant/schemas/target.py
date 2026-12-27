@@ -59,6 +59,8 @@ class SubtitleTarget(StrictModel):
     target_type: str = "file"
     target_extension: str | None = None
     target_container: str | None = None
+    # 宿主媒体库相对分类路径，空字符串表示未分类。
+    library_category: str = ""
 
     @property
     def canonical_identity(self) -> tuple[MediaIdentityKind, str] | None:

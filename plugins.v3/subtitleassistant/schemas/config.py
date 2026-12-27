@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from .attribution import PackageAttributionStrategy
@@ -9,6 +10,33 @@ from .source import SubtitleSource
 from .target import PathMapping
 
 __all__ = ["PluginConfig"]
+
+# 宿主未分类媒体在自动分类白名单中使用的分类名称。
+UNCATEGORIZED_CATEGORY = "未分类"
+
+
+def normalize_category_whitelist(value: object) -> list[str]:
+    """把原始配置归一化为去空白、去重且保留顺序的分类路径白名单。"""
+
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return []
+    normalized_list: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        normalized = item.strip()
+        if normalized and normalized not in normalized_list:
+            normalized_list.append(normalized)
+    return normalized_list
+
+
+def is_library_category_allowed(library_category: str, whitelist: Sequence[str]) -> bool:
+    """判断媒体库分类是否属于自动分类白名单，空白名单表示不限制。"""
+
+    if not whitelist:
+        return True
+    category = library_category.strip() or UNCATEGORIZED_CATEGORY
+    return category in whitelist
 
 
 @dataclass(slots=True)
@@ -31,6 +59,7 @@ class PluginConfig:
     format_priority: list[str] = field(default_factory=list)
     path_mappings: tuple[PathMapping, ...] = field(default_factory=tuple)
     package_attribution_strategy: PackageAttributionStrategy = PackageAttributionStrategy.TRUST_PACKAGE
+    auto_category_whitelist: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """把来源优先级收敛为来源能力拥有的枚举。"""
@@ -62,4 +91,5 @@ class PluginConfig:
             "format_priority": list(self.format_priority),
             "path_mappings": [mapping.as_dict() for mapping in self.path_mappings],
             "package_attribution_strategy": self.package_attribution_strategy.value,
+            "auto_category_whitelist": list(self.auto_category_whitelist),
         }

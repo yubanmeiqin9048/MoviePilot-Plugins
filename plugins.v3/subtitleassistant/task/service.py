@@ -21,7 +21,7 @@ from ..record import RecordCommitter, SubtitleEventPublisher
 from ..schemas.attribution import PackageAttributionStrategy
 from ..schemas.base import elapsed_ms, utc_now
 from ..schemas.candidate import SubtitleCandidate
-from ..schemas.config import PluginConfig
+from ..schemas.config import UNCATEGORIZED_CATEGORY, PluginConfig, is_library_category_allowed
 from ..schemas.download import DownloadRequest, DownloadResult, DownloadRetention, DownloadStatus
 from ..schemas.event import SubtitleWrittenEvent, SubtitleWrittenOperation
 from ..schemas.file import ExtractedSubtitle
@@ -368,7 +368,7 @@ class TaskOperations:
         log(f"{self._task_label(task)}处理{status_name}：{reason_message}")
 
     async def _preflight(self, task: SubtitleTask, item: TaskWorkItem) -> bool:
-        """完成本地文件、扩展名和已有字幕前置检查。"""
+        """完成自动分类白名单、本地文件、扩展名和已有字幕前置检查。"""
 
         context = item.context
         if context.target_storage != "local":
@@ -381,6 +381,17 @@ class TaskOperations:
         if f".{extension}" not in self._media_extensions:
             await self._finish_task(
                 task, TaskStatus.SKIPPED, "unsupported_media_format", "目标格式不在宿主媒体格式集合中"
+            )
+            return False
+        if item.manual_handle is None and not is_library_category_allowed(
+            context.library_category, self._config.auto_category_whitelist
+        ):
+            category_label = context.library_category or UNCATEGORIZED_CATEGORY
+            await self._finish_task(
+                task,
+                TaskStatus.SKIPPED,
+                "category_not_allowed",
+                f"媒体分类“{category_label}”不在自动补齐分类白名单内，未搜索字幕源",
             )
             return False
         subtitle = await self._filesystem.has_standard_subtitle(task.target_path, item.destination)

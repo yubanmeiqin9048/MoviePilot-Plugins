@@ -49,6 +49,7 @@ export interface ConfigModel {
   opensubtitles_configured: boolean
   assrt_configured: boolean
   allow_machine_translation: boolean
+  auto_category_whitelist: string[]
   max_candidate_attempts: number
   source_priority: SubtitleSource[]
   format_priority: string[]
@@ -65,6 +66,7 @@ export type NonSensitiveConfig = Pick<
   | 'opensubtitles_enabled'
   | 'assrt_enabled'
   | 'allow_machine_translation'
+  | 'auto_category_whitelist'
   | 'max_candidate_attempts'
   | 'source_priority'
   | 'format_priority'

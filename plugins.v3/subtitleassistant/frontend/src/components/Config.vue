@@ -30,13 +30,21 @@ const toast = inject<HostToast | null>('moviepilot:toast', null)
 const { mdAndUp } = useDisplay()
 
 type ExternalSource = 'opensubtitles' | 'assrt'
-type GroupKey = 'sources' | 'candidate' | 'attribution' | 'paths'
+type GroupKey = 'sources' | 'candidate' | 'categories' | 'attribution' | 'paths'
 type Tone = 'error' | 'warning' | 'success' | 'info'
+
+interface CategoryOption {
+  title: string
+  value: string
+  group: string
+  subtitle?: string
+}
 
 /** 配置分组：桌面端作为左栏导航项，移动端作为状态卡片。 */
 const groups: Array<{ key: GroupKey; icon: string; label: string; purpose: string }> = [
   { key: 'sources', icon: 'mdi-database-cog-outline', label: '字幕来源', purpose: '去哪些站点搜字幕，以及按什么顺序搜' },
   { key: 'candidate', icon: 'mdi-filter-cog-outline', label: '候选筛选', purpose: '搜到多个候选时怎么挑、试几次' },
+  { key: 'categories', icon: 'mdi-folder-multiple-outline', label: '自动分类范围', purpose: '只让指定媒体分类在整理后自动补齐字幕，留空则不限制；不影响手动搜索与下载' },
   { key: 'attribution', icon: 'mdi-package-variant-closed-check', label: '字幕归属', purpose: '压缩包里的字幕该算作哪一集' },
   { key: 'paths', icon: 'mdi-map-marker-path', label: '字幕保存目录映射', purpose: '只改变字幕保存位置，不改变媒体路径；保存根目录须已存在，其下目录自动创建' },
 ]
@@ -47,6 +55,7 @@ const sourceMeta: Array<{ source: SubtitleSource; short: string; icon: string; d
 ]
 const defaultSources: SubtitleSource[] = ['moviepilot', 'assrt', 'opensubtitles']
 const defaultFormats = ['ASS', 'SSA', 'SRT', 'SUP']
+const UNCATEGORIZED_CATEGORY = '未分类'
 
 const form = reactive<{
   enabled: boolean
@@ -66,6 +75,10 @@ const form = reactive<{
   package_attribution_strategy: 'trust_package',
 })
 const pathMappings = ref<PathMapping[]>([])
+const autoCategoryWhitelist = ref<string[]>([])
+const categoryOptions = ref<CategoryOption[]>([])
+const categoriesLoading = ref(false)
+const categoriesLoadError = ref('')
 const sourcePriority = ref<SubtitleSource[]>([...defaultSources])
 const formatPriority = ref<string[]>([...defaultFormats])
 const allowedFormats = ref<string[]>([...defaultFormats])
@@ -121,6 +134,7 @@ const pathMappingsError = computed(() => {
 const groupErrors = computed<Record<GroupKey, string>>(() => ({
   sources: osError.value || assrtError.value,
   candidate: attemptsError.value,
+  categories: '',
   attribution: '',
   paths: pathMappingsError.value,
 }))
@@ -128,6 +142,7 @@ const groupErrors = computed<Record<GroupKey, string>>(() => ({
 const groupSummary = computed<Record<GroupKey, string>>(() => ({
   sources: `${enabledSourceCount.value}/3 已启用 · 搜索顺序 ${sourcePriority.value.map(item => shortLabel(item)).join(' → ')}`,
   candidate: `最多试 ${form.max_candidate_attempts} 个候选 · ${form.allow_machine_translation ? '允许' : '不允许'}机翻 · 格式 ${formatPriority.value.join(' → ')}`,
+  categories: autoCategoryWhitelist.value.length ? `仅选中的 ${autoCategoryWhitelist.value.length} 个分类自动` : '未限制，全部分类均可自动',
   attribution: `${form.package_attribution_strategy === 'trust_package' ? '信任候选包身份' : '交给 MoviePilot 逐个识别'}`,
   paths: pathMappings.value.length ? `${pathMappings.value.length} 条映射生效` : '未配置，字幕保存到媒体同目录',
 }))
@@ -162,7 +177,23 @@ watch(isDesktop, desktop => {
   if (desktop && expandedCard.value) activeGroup.value = expandedCard.value
   else if (!desktop) expandedCard.value = activeGroup.value
 })
-onMounted(() => emit('layout', { maxWidth: '72rem' }))
+const categorySelectItems = computed<CategoryOption[]>(() => {
+  const known = new Set(categoryOptions.value.map(item => item.value))
+  const missing = autoCategoryWhitelist.value
+    .filter(value => !known.has(value))
+    .map(value => ({
+      title: value,
+      value,
+      group: '已保存但当前列表未列出',
+      subtitle: '宿主分类策略可能已调整，保存前请确认是否保留',
+    }))
+  return [...categoryOptions.value, ...missing]
+})
+
+onMounted(() => {
+  emit('layout', { maxWidth: '72rem' })
+  void loadCategoryOptions()
+})
 
 function applyInitialConfig(): void {
   const initial = props.initialConfig || {}
@@ -176,6 +207,7 @@ function applyInitialConfig(): void {
     ? 'host_recognition'
     : 'trust_package'
   pathMappings.value = normalizePathMappings(initial.path_mappings)
+  autoCategoryWhitelist.value = normalizeCategoryWhitelist(initial.auto_category_whitelist)
   opensubtitlesConfigured.value = Boolean(initial.opensubtitles_configured)
   assrtConfigured.value = Boolean(initial.assrt_configured)
 
@@ -229,6 +261,103 @@ function normalizePathMappings(value: unknown): PathMapping[] {
       target_prefix: typeof record.target_prefix === 'string' ? record.target_prefix : '',
     }]
   })
+}
+
+function normalizeCategoryWhitelist(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value
+    .filter((item): item is string => typeof item === 'string')
+    .map(item => item.trim())
+    .filter(Boolean))]
+}
+
+function uncategorizedOption(): CategoryOption {
+  return {
+    title: '未分类',
+    value: UNCATEGORIZED_CATEGORY,
+    group: '通用',
+    subtitle: '未产出分类目录的媒体，以及策略默认的“未分类”兜底目录',
+  }
+}
+
+function unwrapPayload(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const record = value as Record<string, unknown>
+  if (record.data && typeof record.data === 'object') return record.data
+  return value
+}
+
+/** 从宿主分类策略接口解析启用中的电影/电视剧分类，value 使用目录路径以匹配媒体快照。 */
+function parsePolicyCategoryOptions(payload: unknown): CategoryOption[] | null {
+  const root = unwrapPayload(payload)
+  if (!root || typeof root !== 'object' || !Array.isArray((root as Record<string, unknown>).categories)) return null
+  const categories = (root as Record<string, unknown>).categories as unknown[]
+  const options: CategoryOption[] = [uncategorizedOption()]
+  const seen = new Set<string>([UNCATEGORIZED_CATEGORY])
+  for (const raw of categories) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    if (item.enabled === false) continue
+    const mediaType = typeof item.media_type === 'string' ? item.media_type : ''
+    if (mediaType !== '电影' && mediaType !== '电视剧') continue
+    if (!Array.isArray(item.path)) continue
+    const segments = item.path
+      .filter((segment): segment is string => typeof segment === 'string')
+      .map(segment => segment.trim())
+      .filter(Boolean)
+    if (!segments.length || segments.length !== item.path.length) continue
+    const value = segments.join('/')
+    if (seen.has(value)) continue
+    seen.add(value)
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : value
+    options.push({
+      title: name,
+      value,
+      group: mediaType === '电影' ? '电影分类' : '电视剧分类',
+      subtitle: value !== name ? `目录路径：${value}` : undefined,
+    })
+  }
+  return options
+}
+
+/** 回退兼容宿主 /media/category 只返回显示名的映射结构。 */
+function parseMediaCategoryOptions(payload: unknown): CategoryOption[] {
+  const root = unwrapPayload(payload)
+  const record = root && typeof root === 'object' && !Array.isArray(root) ? root as Record<string, unknown> : {}
+  const options: CategoryOption[] = [uncategorizedOption()]
+  const seen = new Set<string>([UNCATEGORIZED_CATEGORY])
+  for (const mediaType of ['电影', '电视剧']) {
+    const list = Array.isArray(record[mediaType]) ? record[mediaType] as unknown[] : []
+    for (const raw of list) {
+      if (typeof raw !== 'string') continue
+      const name = raw.trim()
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      options.push({ title: name, value: name, group: `${mediaType}分类` })
+    }
+  }
+  return options
+}
+
+async function loadCategoryOptions(): Promise<void> {
+  categoriesLoading.value = true
+  categoriesLoadError.value = ''
+  try {
+    try {
+      const parsed = parsePolicyCategoryOptions(await props.api.get('media/classification/policy'))
+      if (parsed) {
+        categoryOptions.value = parsed
+        return
+      }
+    } catch {
+      // 宿主未开放分类策略接口时回退到通用分类列表。
+    }
+    categoryOptions.value = parseMediaCategoryOptions(await props.api.get('media/category'))
+  } catch (requestError) {
+    categoriesLoadError.value = getErrorMessage(requestError, '媒体分类列表加载失败；已保存的名单不受影响，可稍后重试。')
+  } finally {
+    categoriesLoading.value = false
+  }
 }
 
 function shortLabel(source: SubtitleSource): string {
@@ -328,6 +457,7 @@ function nonSensitiveConfig(): NonSensitiveConfig {
     max_candidate_attempts: Number(form.max_candidate_attempts),
     source_priority: [...sourcePriority.value],
     format_priority: [...formatPriority.value],
+    auto_category_whitelist: [...autoCategoryWhitelist.value],
     path_mappings: pathMappings.value.map(item => ({
       source_prefix: item.source_prefix.trim(),
       target_prefix: item.target_prefix.trim(),
@@ -435,6 +565,7 @@ function cancelConfigChanges(): void {
   sourcePriority.value = [...baseline.source_priority]
   formatPriority.value = [...baseline.format_priority]
   pathMappings.value = baseline.path_mappings.map(item => ({ ...item }))
+  autoCategoryWhitelist.value = [...baseline.auto_category_whitelist]
   clearCredentialDrafts()
   saveError.value = ''
   normalSaveState.value = 'synced'
@@ -675,6 +806,25 @@ function showNotice(text: string, color: 'success' | 'error' | 'warning'): void 
             </div>
           </template>
 
+          <template v-else-if="group.key === 'categories'">
+            <VAutocomplete v-model="autoCategoryWhitelist" :items="categorySelectItems" item-title="title" item-value="value"
+              label="允许自动补齐的媒体分类" placeholder="留空表示不限制分类" multiple chips closable-chips
+              prepend-inner-icon="mdi-folder-multiple-outline" :loading="categoriesLoading"
+              :hint="autoCategoryWhitelist.length ? '仅勾选的分类会自动搜索字幕；未勾选的分类整理后自动跳过。' : '当前未限制分类，所有媒体分类都会自动搜索字幕。'"
+              persistent-hint variant="outlined">
+              <template #item="{ itemProps, item }">
+                <VListItem v-bind="itemProps" :subtitle="(item.raw as CategoryOption).subtitle" />
+              </template>
+            </VAutocomplete>
+            <div v-if="categoriesLoadError" class="map-empty">
+              <VIcon icon="mdi-cloud-alert-outline" size="20" /><span class="map-hint">{{ categoriesLoadError }}</span>
+              <VBtn size="small" variant="tonal" :loading="categoriesLoading" @click="loadCategoryOptions">重试</VBtn>
+            </div>
+            <div v-else class="map-empty">
+              <VIcon icon="mdi-information-outline" size="20" /><span class="map-hint">「未分类」统一覆盖未产出分类路径的媒体与策略默认的“未分类”目录。本范围只作用于整理完成后的自动任务；手动搜索与手动下载始终不受限制。</span>
+            </div>
+          </template>
+
           <template v-else>
             <div v-if="pathMappings.length" class="map-list">
               <div v-for="(mapping, index) in pathMappings" :key="index" class="map-row">
@@ -790,6 +940,7 @@ function showNotice(text: string, color: 'success' | 'error' | 'warning'): void 
 .map-arrow { margin-top: 1rem; }
 .map-empty { display: flex; min-height: 3.25rem; align-items: center; gap: .6rem; padding: .75rem; border: 1px dashed rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: .45rem; color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); font-size: .8125rem; }
 .map-add { justify-self: start; }
+.map-hint { flex: 1; min-width: 0; line-height: 1.5; }
 .narrow { max-width: 16rem; }
 
 .cfg :deep(.v-btn:focus-visible), .cfg button:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: 2px; }
