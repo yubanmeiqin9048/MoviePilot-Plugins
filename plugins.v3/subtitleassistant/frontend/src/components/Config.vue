@@ -310,11 +310,12 @@ function parsePolicyCategoryOptions(payload: unknown): CategoryOption[] | null {
     if (seen.has(value)) continue
     seen.add(value)
     const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : value
+    const group = mediaType === '电影' ? '电影分类' : '电视剧分类'
     options.push({
       title: name,
       value,
-      group: mediaType === '电影' ? '电影分类' : '电视剧分类',
-      subtitle: value !== name ? `目录路径：${value}` : undefined,
+      group,
+      subtitle: value !== name ? `${group} · 目录路径：${value}` : group,
     })
   }
   return options
@@ -333,7 +334,7 @@ function parseMediaCategoryOptions(payload: unknown): CategoryOption[] {
       const name = raw.trim()
       if (!name || seen.has(name)) continue
       seen.add(name)
-      options.push({ title: name, value: name, group: `${mediaType}分类` })
+      options.push({ title: name, value: name, group: `${mediaType}分类`, subtitle: `${mediaType}分类` })
     }
   }
   return options
@@ -812,8 +813,9 @@ function showNotice(text: string, color: 'success' | 'error' | 'warning'): void 
               prepend-inner-icon="mdi-folder-multiple-outline" :loading="categoriesLoading"
               :hint="autoCategoryWhitelist.length ? '仅勾选的分类会自动搜索字幕；未勾选的分类整理后自动跳过。' : '当前未限制分类，所有媒体分类都会自动搜索字幕。'"
               persistent-hint variant="outlined">
-              <template #item="{ itemProps, item }">
-                <VListItem v-bind="itemProps" :subtitle="(item.raw as CategoryOption).subtitle" />
+              <template #item="{ props: itemProps, item }">
+                <VListItem v-bind="itemProps" role="option" :title="item.title"
+                  :subtitle="(item.raw as CategoryOption).subtitle" />
               </template>
             </VAutocomplete>
             <div v-if="categoriesLoadError" class="map-empty">

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import vm from 'node:vm'
-import { compileScript, parse } from '@vue/compiler-sfc'
+import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import * as vue from 'vue'
 
@@ -16,12 +16,21 @@ vm.runInNewContext(ts.transpileModule(
 const client = clientModule.exports
 
 // 执行 Config.vue 真实 setup，手动触发 onMounted 并用内存 api 替换宿主请求。
-function setupConfig({ initialConfig = {}, getImpl } = {}) {
+function compileConfigVue() {
   const { descriptor } = parse(readFileSync(new URL('../src/components/Config.vue', import.meta.url), 'utf8'))
   const script = compileScript(descriptor, { id: 'config-test' })
-  const code = ts.transpileModule(script.content, {
+  const scriptCode = ts.transpileModule(script.content, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
+  const template = compileTemplate({ source: descriptor.template.content, filename: 'Config.vue', id: 'config-test' })
+  const templateCode = ts.transpileModule(template.code, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  return { scriptCode, templateCode }
+}
+
+function setupConfig({ initialConfig = {}, getImpl } = {}) {
+  const { scriptCode: code } = compileConfigVue()
   const events = []
   const mountedCallbacks = []
   const calls = { get: [], put: [] }
@@ -92,8 +101,8 @@ test('设置页从分类策略构建白名单选项并保留已保存但未列�
     assert.deepEqual(plain(s.autoCategoryWhitelist.value), ['动画/剧场版', '旧分类'])
     assert.deepEqual(plain(s.categoryOptions.value), [
       { title: '未分类', value: '未分类', group: '通用', subtitle: '未产出分类目录的媒体，以及策略默认的“未分类”兜底目录' },
-      { title: '院线动画', value: '动画/剧场版', group: '电影分类', subtitle: '目录路径：动画/剧场版' },
-      { title: '国产剧', value: '国产剧', group: '电视剧分类' },
+      { title: '院线动画', value: '动画/剧场版', group: '电影分类', subtitle: '电影分类 · 目录路径：动画/剧场版' },
+      { title: '国产剧', value: '国产剧', group: '电视剧分类', subtitle: '电视剧分类' },
     ])
     const items = plain(s.categorySelectItems.value)
     assert.ok(items.some(item => item.value === '旧分类' && item.group === '已保存但当前列表未列出'))
@@ -166,4 +175,94 @@ test('白名单修改支持取消恢复、状态摘要更新并随普通配置�
     assert.deepEqual(plain(component.calls.put[0].payload.auto_category_whitelist), [])
     assert.equal(s.isDirty.value, false)
   } finally { component.stop() }
+})
+
+test('VAutocomplete 下拉项按 Vuetify 插槽契约渲染标题、副标题并支持点击勾选', async () => {
+  const { scriptCode, templateCode } = compileConfigVue()
+  const runModule = (code, vueModule) => {
+    const mod = { exports: {} }
+    vm.runInNewContext(code, {
+      exports: mod.exports,
+      module: mod,
+      require: name => {
+        if (name === 'vue') return vueModule
+        if (name === 'vuetify') return { useDisplay: () => ({ mdAndUp: vue.ref(true), smAndDown: vue.ref(false) }) }
+        if (name === '@/api/client') return client
+        if (name === '@/types/presentation') {
+          return { sourceLabels: { moviepilot: 'MoviePilot 站点源', opensubtitles: 'OpenSubtitles', assrt: 'ASSRT' } }
+        }
+        return {}
+      },
+    })
+    return mod.exports
+  }
+  const stubTypes = new Map()
+  const stubFor = name => {
+    if (!stubTypes.has(name)) stubTypes.set(name, { name: 'Stub' + String(name) })
+    return stubTypes.get(name)
+  }
+  const scriptExports = runModule(scriptCode, {
+    ...vue,
+    useId: () => 'test',
+    inject: () => null,
+    onMounted: () => {},
+  })
+  const templateExports = runModule(templateCode, { ...vue, resolveComponent: stubFor, withDirectives: vnode => vnode })
+  const api = {
+    get: async path => {
+      assert.equal(path, 'media/classification/policy')
+      return {
+        categories: [
+          { id: 'c1', media_type: '电影', name: '动画', path: ['动画'], enabled: true },
+          { id: 'c2', media_type: '电视剧', name: '动画', path: ['番剧'], enabled: true },
+        ],
+      }
+    },
+    put: async () => ({ success: true, message: '已保存' }),
+  }
+  const setupState = scriptExports.default.setup(
+    vue.reactive({ api, initialConfig: { plugin_id: 'SubtitleAssistant' } }),
+    { expose() {}, emit() {} },
+  )
+  await setupState.loadCategoryOptions()
+  setupState.activeGroup.value = 'categories'
+  setupState.expandedCard.value = 'categories'
+
+  const tree = templateExports.render(vue.proxyRefs(setupState), [])
+  const autocompletes = []
+  const collect = node => {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) {
+      for (const child of node) collect(child)
+      return
+    }
+    if (node.type && node.type.name === 'StubVAutocomplete') autocompletes.push(node)
+    if (Array.isArray(node.children)) node.children.forEach(collect)
+  }
+  collect(tree)
+  assert.ok(autocompletes.length > 0, '模板中应渲染媒体分类 VAutocomplete')
+
+  const autocomplete = autocompletes[0]
+  assert.equal(typeof autocomplete.children.item, 'function')
+  const clicked = []
+  for (const option of autocomplete.props.items) {
+    // 按 Vuetify 3.7 VAutocomplete 的插槽参数结构传入（插槽属性名是 props，不是 itemProps）。
+    const slotProps = {
+      title: option.title,
+      value: option.value,
+      onClick: () => clicked.push(option.value),
+    }
+    const rendered = autocomplete.children.item({
+      item: { title: option.title, value: option.value, props: slotProps, raw: option },
+      index: 0,
+      props: slotProps,
+    })
+    const items = (Array.isArray(rendered) ? rendered : [rendered]).filter(node => node && node.type && node.type.name === 'StubVListItem')
+    assert.equal(items.length, 1, '分类 ' + option.value + ' 应渲染一个 VListItem')
+    assert.equal(items[0].props.title, option.title)
+    assert.equal(items[0].props.subtitle, option.subtitle)
+    assert.equal(typeof items[0].props.onClick, 'function', 'VListItem 必须透传 Vuetify 的 onClick 以支持勾选')
+    items[0].props.onClick()
+  }
+  assert.deepEqual(plain(clicked), plain(autocomplete.props.items.map(item => item.value)))
 })
